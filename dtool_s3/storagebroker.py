@@ -4,6 +4,7 @@ import os
 import time
 import packaging.version
 import random
+import threading
 
 import base64
 
@@ -36,6 +37,27 @@ from dtool_s3 import __version__
 
 
 logger = logging.getLogger(__name__)
+
+# S3 connections (boto3 session, resource and clients) are reused instead of
+# being created for every storage broker: dtoolcore constructs several
+# brokers per dataset, and creating boto3 clients is expensive (it loads the
+# service model). Sessions and resources are not thread-safe, so the cache is
+# per thread; within a thread, all brokers with the same S3 configuration
+# share one connection.
+_connections = threading.local()
+
+# Dataset key prefixes by (bucket, uuid). A dataset's prefix is written to
+# its registration key when the dataset is created and never changes, so it
+# is read from S3 once per process instead of once per broker.
+_dataset_prefixes = {}
+_DATASET_PREFIXES_MAX = 100000
+
+
+def clear_connection_cache():
+    """Drop cached S3 connections and dataset prefixes (e.g. after
+    rotating credentials). Affects the calling thread's connections."""
+    _connections.__dict__.clear()
+    _dataset_prefixes.clear()
 
 # We update the dataset_registration_key when we have the UUID for the dataset
 _STRUCTURE_PARAMETERS = {
@@ -275,6 +297,11 @@ class S3StorageBroker(BaseStorageBroker):
 
     @classmethod
     def _get_resource_and_client(cls, bucket_name):
+        """Return (resource, signed client, unsigned client) for the bucket.
+
+        Connections are cached per thread and S3 configuration (endpoint and
+        credentials), see _connections.
+        """
         # Get S3 endpoint, access key and secret key. Can be left
         # unconfigured, in which case the AWS configuration is used.
         s3_endpoint = get_config_value(
@@ -287,19 +314,12 @@ class S3StorageBroker(BaseStorageBroker):
             "DTOOL_S3_SECRET_ACCESS_KEY_{}".format(bucket_name)
         )
 
-        unsigned_config = botocore.client.Config(
-            signature_version=botocore.UNSIGNED)
-
-        # Use signature version 4 for presigned URLs - required for cross-network
-        # access where URLs are generated in one network (e.g., container) but
-        # used from another (e.g., host machine)
-        signed_config = botocore.client.Config(signature_version='s3v4')
-
-        if (
+        configured = (
             s3_endpoint is not None
             or s3_access_key_id is not None
             or s3_secret_access_key is not None
-        ):
+        )
+        if configured:
             # We can only proceed if all three of endpoint, access key id and
             # secret access key are configure
             if (
@@ -314,12 +334,40 @@ class S3StorageBroker(BaseStorageBroker):
                     "DTOOL_S3_ACCESS_KEY_ID_{bucket} and "
                     "DTOOL_S3_SECRET_ACCESS_KEY_{bucket}."
                     .format(bucket=bucket_name))
+            cache_key = (s3_endpoint, s3_access_key_id, s3_secret_access_key)
+        else:
+            # The default AWS configuration can come from the environment.
+            cache_key = (None,) + tuple(
+                os.environ.get(name) for name in (
+                    "AWS_PROFILE", "AWS_ACCESS_KEY_ID",
+                    "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
+                    "AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3",
+                    "AWS_DEFAULT_REGION", "AWS_REGION"))
 
+        cache = getattr(_connections, "by_config", None)
+        if cache is None:
+            cache = _connections.by_config = {}
+        if cache_key not in cache:
+            cache[cache_key] = cls._create_resource_and_client(
+                s3_endpoint, s3_access_key_id, s3_secret_access_key)
+        return cache[cache_key]
+
+    @staticmethod
+    def _create_resource_and_client(
+            s3_endpoint, s3_access_key_id, s3_secret_access_key):
+        unsigned_config = botocore.client.Config(
+            signature_version=botocore.UNSIGNED)
+
+        # Use signature version 4 for presigned URLs - required for cross-network
+        # access where URLs are generated in one network (e.g., container) but
+        # used from another (e.g., host machine)
+        signed_config = botocore.client.Config(signature_version='s3v4')
+
+        if s3_endpoint is not None:
             session = Session(
                 aws_access_key_id=s3_access_key_id,
                 aws_secret_access_key=s3_secret_access_key
             )
-
             s3resource = session.resource(
                 's3',
                 endpoint_url=s3_endpoint
@@ -329,15 +377,19 @@ class S3StorageBroker(BaseStorageBroker):
                 endpoint_url=s3_endpoint,
                 config=signed_config
             )
-            unsigned_s3client = boto3.client(
+            unsigned_s3client = session.client(
                 's3',
                 endpoint_url=s3_endpoint,
                 config=unsigned_config
             )
         else:
-            s3resource = boto3.resource('s3')
-            s3client = boto3.client('s3', config=signed_config)
-            unsigned_s3client = boto3.client('s3', config=unsigned_config)
+            # Default AWS configuration. A session of its own rather than
+            # boto3's module-level default session, which is not
+            # thread-safe.
+            session = Session()
+            s3resource = session.resource('s3')
+            s3client = session.client('s3', config=signed_config)
+            unsigned_s3client = session.client('s3', config=unsigned_config)
 
         return s3resource, s3client, unsigned_s3client
 
@@ -358,6 +410,10 @@ class S3StorageBroker(BaseStorageBroker):
 
     def _get_prefix(self):
         if not hasattr(self, '_prefix'):
+            cached = _dataset_prefixes.get((self.bucket, self.uuid))
+            if cached is not None:
+                self._prefix = cached
+                return self._prefix
             # Load prefix only if it does not exist
             try:
                 rkey = self.s3resource.Object(
@@ -365,6 +421,11 @@ class S3StorageBroker(BaseStorageBroker):
                 # If the registration key exists, we use the prefix stored
                 # there
                 self._prefix = rkey['Body'].read().decode()
+                # Only prefixes read from an existing registration key are
+                # cached: they cannot change.
+                if len(_dataset_prefixes) >= _DATASET_PREFIXES_MAX:
+                    _dataset_prefixes.clear()
+                _dataset_prefixes[(self.bucket, self.uuid)] = self._prefix
                 logger.debug(
                     'Prefix from registration key: {}'
                     .format(self._prefix)

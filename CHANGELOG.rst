@@ -10,9 +10,22 @@ This change log uses principles from `keep a changelog <http://keepachangelog.co
 Added
 ^^^^^
 
+- ``dtool_s3.storagebroker.clear_connection_cache()`` drops cached S3
+  connections and dataset prefixes (e.g. after rotating credentials)
 
 Changed
 ^^^^^^^
+
+- S3 connections are reused: storage brokers with the same S3 configuration
+  (endpoint and credentials) share one boto3 session, resource and clients
+  per thread, instead of creating three new clients per broker. dtoolcore
+  constructs several brokers per dataset, so this saved most of the CPU
+  time spent per dataset (0.52 s to 0.07 s when indexing a production
+  bucket; 2.14 s to 0.80 s per dataset in total)
+- A dataset's key prefix is read from its registration key once per process
+  instead of once per storage broker
+- Without a configured endpoint, connections use a session of their own
+  instead of boto3's module-level default session, which is not thread-safe
 
 
 Deprecated

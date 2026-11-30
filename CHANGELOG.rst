@@ -4,8 +4,8 @@ CHANGELOG
 This project uses `semantic versioning <http://semver.org/>`_.
 This change log uses principles from `keep a changelog <http://keepachangelog.com/>`_.
 
-[Unreleased]
-------------
+[0.15.1] - 2026-11-30
+---------------------
 
 Added
 ^^^^^
@@ -26,23 +26,6 @@ Changed
   instead of once per storage broker
 - Without a configured endpoint, connections use a session of their own
   instead of boto3's module-level default session, which is not thread-safe
-
-
-Deprecated
-^^^^^^^^^^
-
-
-Removed
-^^^^^^^
-
-
-Fixed
-^^^^^
-
-
-Security
-^^^^^^^^
-
 
 [0.15.0] - 2026-11-23
 ---------------------

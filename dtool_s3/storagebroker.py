@@ -548,8 +548,16 @@ class S3StorageBroker(BaseStorageBroker):
     def put_admin_metadata(self, admin_metadata):
         logger.debug("Put admin metdata {}".format(self))
 
+        # The object body is the administrative metadata. The S3 metadata
+        # headers mirror it for clients that read the headers (dtool-s3 up
+        # to 0.15.1). Headers hold strings only and S3 limits them to 2 KB
+        # in total, so the creator identity (see dtoolcore.identity), which
+        # includes a signed token, is left out of them: older clients do not
+        # see it.
         str_admin_metadata = {}
         for k, v in admin_metadata.items():
+            if k.startswith("creator_") and k != "creator_username":
+                continue
             str_admin_metadata[k] = str(v)
 
         self.s3resource.Object(self.bucket, self.get_admin_metadata_key()).put(
@@ -565,21 +573,25 @@ class S3StorageBroker(BaseStorageBroker):
             self.get_admin_metadata_key()
         ).get()
 
-        admin_metadata = response['Metadata']
-
-        # If S3 metadata headers are empty (e.g., when uploaded via presigned URLs),
-        # fall back to reading from the object body
-        if not admin_metadata:
-            body = response['Body'].read().decode('utf-8')
-            if body:
+        # The object body holds the administrative metadata with the types
+        # it was written with and without the limits of S3 metadata headers.
+        body = response['Body'].read().decode('utf-8')
+        if body.strip():
+            try:
                 admin_metadata = json.loads(body)
-        else:
-            # s3-native metadata comes as str only, convert timestamps
-            # back to float:
-            if "frozen_at" in admin_metadata:
-                admin_metadata["frozen_at"] = float(admin_metadata["frozen_at"])
-            if "created_at" in admin_metadata:
-                admin_metadata["created_at"] = float(admin_metadata["created_at"])
+            except ValueError:
+                admin_metadata = None
+            if isinstance(admin_metadata, dict) and admin_metadata:
+                return admin_metadata
+
+        # Fall back to the S3 metadata headers of objects without a body.
+        # s3-native metadata comes as str only, convert timestamps back to
+        # float:
+        admin_metadata = response['Metadata']
+        if "frozen_at" in admin_metadata:
+            admin_metadata["frozen_at"] = float(admin_metadata["frozen_at"])
+        if "created_at" in admin_metadata:
+            admin_metadata["created_at"] = float(admin_metadata["created_at"])
 
         return admin_metadata
 

@@ -4,6 +4,16 @@ CHANGELOG
 This project uses `semantic versioning <http://semver.org/>`_.
 This change log uses principles from `keep a changelog <http://keepachangelog.com/>`_.
 
+[Unreleased]
+------------
+
+Added
+^^^^^
+
+- Signatures of datasets (``dtoolcore.signature``) are stored as write-once
+  objects under ``$UUID/signatures/``. dtool-s3 up to 0.15.1 does not see
+  them and drops them when copying a dataset.
+
 [0.15.1] - 2026-11-30
 ---------------------
 

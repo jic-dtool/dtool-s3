@@ -10,6 +10,23 @@ except ImportError:
     from mock import MagicMock
 
 
+@pytest.fixture(autouse=True)
+def restore_storagebroker_functions():
+    """Undo the replacement of storage broker functions by mocks.
+
+    Some tests below replace module-level functions; without restoring them
+    the mocks leak into the tests that run afterwards.
+    """
+    import dtool_s3.storagebroker
+
+    names = ("_upload_file", "_object_exists", "_put_item_with_retry")
+    originals = {
+        name: getattr(dtool_s3.storagebroker, name) for name in names}
+    yield
+    for name, function in originals.items():
+        setattr(dtool_s3.storagebroker, name, function)
+
+
 def test_get_object_failure():
     """
     Mock scenario where the get fails.

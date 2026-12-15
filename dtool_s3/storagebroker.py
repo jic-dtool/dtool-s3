@@ -67,6 +67,7 @@ _STRUCTURE_PARAMETERS = {
     "overlays_key_infix": "overlays",
     "annotations_key_infix": "annotations",
     "tags_key_infix": "tags",
+    "signatures_key_infix": "signatures",
     "structure_key_suffix": "structure.json",
     "dtool_readme_key_suffix": "README.txt",
     "dataset_readme_key_suffix": "README.yml",
@@ -111,6 +112,7 @@ Structural metadata describing the data items: $UUID/manifest.json
 Per item descriptive metadata prefixed by: $UUID/overlays/
 Dataset key/value pairs metadata prefixed by: $UUID/annotations/
 Dataset tags metadata: $UUID/tags/
+Signatures of the dataset prefixed by: $UUID/signatures/
 """
 
 
@@ -283,6 +285,9 @@ class S3StorageBroker(BaseStorageBroker):
         )
         self.tags_key_prefix = self._generate_key_prefix(
             "tags_key_infix"
+        )
+        self.signatures_key_prefix = self._generate_key_prefix(
+            "signatures_key_infix"
         )
 
         self.http_manifest_key = self._generate_key("http_manifest_key")
@@ -539,6 +544,12 @@ class S3StorageBroker(BaseStorageBroker):
             tag
         )
 
+    def get_signature_key(self, signature_name):
+        return os.path.join(
+            self.signatures_key_prefix,
+            signature_name + '.json'
+        )
+
     def get_manifest_key(self):
         return self._generate_key("manifest_key_suffix")
 
@@ -694,6 +705,23 @@ class S3StorageBroker(BaseStorageBroker):
             annotation_names.append(annotation_name)
 
         return annotation_names
+
+    def list_signature_names(self):
+        """Return list of signature names."""
+        logger.debug("List signature names {}".format(self))
+
+        bucket = self.s3resource.Bucket(self.bucket)
+
+        signature_names = []
+        for obj in bucket.objects.filter(
+            Prefix=self.signatures_key_prefix
+        ).all():
+
+            signature_file = obj.key.rsplit('/', 1)[-1]
+            signature_name, ext = signature_file.rsplit('.', 1)
+            signature_names.append(signature_name)
+
+        return signature_names
 
     def list_tags(self):
         """Return list of tags."""

@@ -7,16 +7,12 @@ This change log uses principles from `keep a changelog <http://keepachangelog.co
 [Unreleased]
 ------------
 
-Changed
-^^^^^^^
+Added
+^^^^^
 
-- The administrative metadata is read from the body of its object, falling
-  back to the S3 metadata headers only for objects without a body. The body
-  keeps the types of the values and has no size limit, which the creator
-  identity of dtoolcore (``creator_id``, ``creator_confirmation_token``, ...)
-  needs. The creator identity is not mirrored into the headers (S3 limits
-  them to 2 KB), so dtool-s3 up to 0.15.1 does not see it and drops it when
-  copying a dataset.
+- Signatures of datasets (``dtoolcore.signature``) are stored as write-once
+  objects under ``$UUID/signatures/``. dtool-s3 up to 0.15.1 does not see
+  them and drops them when copying a dataset.
 
 [0.15.1] - 2026-11-30
 ---------------------

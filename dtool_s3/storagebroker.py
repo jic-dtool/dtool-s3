@@ -67,6 +67,7 @@ _STRUCTURE_PARAMETERS = {
     "overlays_key_infix": "overlays",
     "annotations_key_infix": "annotations",
     "tags_key_infix": "tags",
+    "signatures_key_infix": "signatures",
     "structure_key_suffix": "structure.json",
     "dtool_readme_key_suffix": "README.txt",
     "dataset_readme_key_suffix": "README.yml",
@@ -111,6 +112,7 @@ Structural metadata describing the data items: $UUID/manifest.json
 Per item descriptive metadata prefixed by: $UUID/overlays/
 Dataset key/value pairs metadata prefixed by: $UUID/annotations/
 Dataset tags metadata: $UUID/tags/
+Signatures of the dataset prefixed by: $UUID/signatures/
 """
 
 
@@ -283,6 +285,9 @@ class S3StorageBroker(BaseStorageBroker):
         )
         self.tags_key_prefix = self._generate_key_prefix(
             "tags_key_infix"
+        )
+        self.signatures_key_prefix = self._generate_key_prefix(
+            "signatures_key_infix"
         )
 
         self.http_manifest_key = self._generate_key("http_manifest_key")
@@ -539,6 +544,12 @@ class S3StorageBroker(BaseStorageBroker):
             tag
         )
 
+    def get_signature_key(self, signature_name):
+        return os.path.join(
+            self.signatures_key_prefix,
+            signature_name + '.json'
+        )
+
     def get_manifest_key(self):
         return self._generate_key("manifest_key_suffix")
 
@@ -548,16 +559,8 @@ class S3StorageBroker(BaseStorageBroker):
     def put_admin_metadata(self, admin_metadata):
         logger.debug("Put admin metdata {}".format(self))
 
-        # The object body is the administrative metadata. The S3 metadata
-        # headers mirror it for clients that read the headers (dtool-s3 up
-        # to 0.15.1). Headers hold strings only and S3 limits them to 2 KB
-        # in total, so the creator identity (see dtoolcore.identity), which
-        # includes a signed token, is left out of them: older clients do not
-        # see it.
         str_admin_metadata = {}
         for k, v in admin_metadata.items():
-            if k.startswith("creator_") and k != "creator_username":
-                continue
             str_admin_metadata[k] = str(v)
 
         self.s3resource.Object(self.bucket, self.get_admin_metadata_key()).put(
@@ -573,25 +576,21 @@ class S3StorageBroker(BaseStorageBroker):
             self.get_admin_metadata_key()
         ).get()
 
-        # The object body holds the administrative metadata with the types
-        # it was written with and without the limits of S3 metadata headers.
-        body = response['Body'].read().decode('utf-8')
-        if body.strip():
-            try:
-                admin_metadata = json.loads(body)
-            except ValueError:
-                admin_metadata = None
-            if isinstance(admin_metadata, dict) and admin_metadata:
-                return admin_metadata
-
-        # Fall back to the S3 metadata headers of objects without a body.
-        # s3-native metadata comes as str only, convert timestamps back to
-        # float:
         admin_metadata = response['Metadata']
-        if "frozen_at" in admin_metadata:
-            admin_metadata["frozen_at"] = float(admin_metadata["frozen_at"])
-        if "created_at" in admin_metadata:
-            admin_metadata["created_at"] = float(admin_metadata["created_at"])
+
+        # If S3 metadata headers are empty (e.g., when uploaded via presigned URLs),
+        # fall back to reading from the object body
+        if not admin_metadata:
+            body = response['Body'].read().decode('utf-8')
+            if body:
+                admin_metadata = json.loads(body)
+        else:
+            # s3-native metadata comes as str only, convert timestamps
+            # back to float:
+            if "frozen_at" in admin_metadata:
+                admin_metadata["frozen_at"] = float(admin_metadata["frozen_at"])
+            if "created_at" in admin_metadata:
+                admin_metadata["created_at"] = float(admin_metadata["created_at"])
 
         return admin_metadata
 
@@ -706,6 +705,23 @@ class S3StorageBroker(BaseStorageBroker):
             annotation_names.append(annotation_name)
 
         return annotation_names
+
+    def list_signature_names(self):
+        """Return list of signature names."""
+        logger.debug("List signature names {}".format(self))
+
+        bucket = self.s3resource.Bucket(self.bucket)
+
+        signature_names = []
+        for obj in bucket.objects.filter(
+            Prefix=self.signatures_key_prefix
+        ).all():
+
+            signature_file = obj.key.rsplit('/', 1)[-1]
+            signature_name, ext = signature_file.rsplit('.', 1)
+            signature_names.append(signature_name)
+
+        return signature_names
 
     def list_tags(self):
         """Return list of tags."""
